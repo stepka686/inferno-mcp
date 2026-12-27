@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+import os
+import sys
+import time
+import threading
+import requests
+from agent import MCPClient, mcp_to_gemini_tools, ask_gemini, SERVER_PATH
+
+TG_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
+TG_API = f"https://api.telegram.org/bot{TG_TOKEN}"
+ALLOWED_IDS = {
+    int(x.strip()) for x in os.environ.get("ALLOWED_TG_IDS", "").split(",") if x.strip().isdigit()
+}
+
+def tg_call(method, data=None, timeout=35):
+    r = requests.post(f"{TG_API}/{method}", json=data or {}, timeout=timeout)
+    return r.json()
+
+def send_long(chat_id, text):
+    for i in range(0, len(text), 4000):
+        tg_call("sendMessage", {"chat_id": chat_id, "text": text[i:i+4000]})
+
+def main():
+    if not TG_TOKEN:
+        print("❌ Задай TG_BOT_TOKEN в ~/inferno-mcp/.env")
+        sys.exit(1)
+
+    mcp = MCPClient(SERVER_PATH)
+    mcp_lock = threading.Lock()
+    tools = mcp.list_tools()
+    gemini_tools = mcp_to_gemini_tools(tools)
+    histories = {}
+
+    print(f"🤖 INFERNO TG-Агент запущен! MCP-инструментов: {len(tools)}")
+    if not ALLOWED_IDS:
+        print("⚠️ ALLOWED_TG_IDS пуст — напиши боту любое сообщение, чтобы увидеть свой ID.")
+
+    offset = 0
+    try:
+        while True:
+            try:
+                res = tg_call("getUpdates", {"offset": offset, "timeout": 25}, timeout=35)
+                if not res.get("ok"):
+                    time.sleep(3)
+                    continue
+
+                for upd in res.get("result", []):
+                    offset = upd["update_id"] + 1
+                    msg = upd.get("message") or {}
+                    text = (msg.get("text") or "").strip()
+                    if not text:
+                        continue
+
+                    chat_id = msg["chat"]["id"]
+                    user_id = msg["from"]["id"]
+
+                    if user_id not in ALLOWED_IDS:
+                        print(f"🚫 Доступ запрещён для user_id={user_id} ({msg['from'].get('username', '')})")
+                        tg_call("sendMessage", {"chat_id": chat_id, "text": f"⛔ Нет доступа. Твой ID: {user_id}"})
+                        continue
+
+                    if text in {"/start", "/help"}:
+                        tg_call("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": (
+                                f"🔥 INFERNO ИИ-Агент на связи!\n"
+                                f"Подключено MCP-инструментов: {len(tools)}\n\n"
+                                f"Пиши любую задачу обычным языком.\n"
+                                f"/tools — список инструментов\n"
+                                f"/reset — очистить историю диалога"
+                            )
+                        })
+                        continue
+
+                    if text == "/reset":
+                        histories.pop(chat_id, None)
+                        tg_call("sendMessage", {"chat_id": chat_id, "text": "🧹 История диалога очищена."})
+                        continue
+
+                    if text == "/tools":
+                        names = "\n".join(f"• {t['name']}" for t in tools)
+                        tg_call("sendMessage", {"chat_id": chat_id, "text": f"🛠 Инструменты ({len(tools)}):\n{names}"})
+                        continue
+
+                    status_msg = tg_call("sendMessage", {"chat_id": chat_id, "text": "⏳ Думаю..."})
+                    status_id = status_msg.get("result", {}).get("message_id")
+
+                    history = histories.setdefault(chat_id, [])
+                    history.append({"role": "user", "parts": [{"text": text}]})
+                    if len(history) > 30:
+                        histories[chat_id] = history[-30:]
+                        history = histories[chat_id]
+
+                    try:
+                        while True:
+                            data = ask_gemini(history, gemini_tools)
+                            cand = data["candidates"][0]["content"]
+                            history.append(cand)
+                            parts = cand.get("parts", [])
+
+                            fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+                            if not fn_calls:
+                                reply = "\n".join(p["text"] for p in parts if "text" in p).strip() or "Пустой ответ."
+                                if status_id:
+                                    tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+                                send_long(chat_id, reply)
+                                break
+
+                            fn_responses = []
+                            for fc in fn_calls:
+                                name = fc["name"]
+                                args = fc.get("args", {})
+                                if status_id:
+                                    tg_call("editMessageText", {
+                                        "chat_id": chat_id,
+                                        "message_id": status_id,
+                                        "text": f"⚙️ [MCP] вызываю {name}..."
+                                    })
+                                with mcp_lock:
+                                    result = mcp.call_tool(name, args)
+                                fn_responses.append({
+                                    "functionResponse": {
+                                        "name": name,
+                                        "response": {"result": result}
+                                    }
+                                })
+                            history.append({"role": "user", "parts": fn_responses})
+
+                    except Exception as e:
+                        if status_id:
+                            tg_call("editMessageText", {
+                                "chat_id": chat_id,
+                                "message_id": status_id,
+                                "text": f"❌ Ошибка: {e}"
+                            })
+                        else:
+                            tg_call("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка: {e}"})
+
+            except requests.exceptions.RequestException:
+                time.sleep(3)
+            except KeyboardInterrupt:
+                break
+    finally:
+        mcp.close()
+
+if __name__ == "__main__":
+    main()
