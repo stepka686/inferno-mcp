@@ -2,10 +2,12 @@
 import sys
 import json
 import os
+import glob
 from datetime import datetime
 import gspread
 
 CREDS_PATH = os.path.expanduser("~/creds.json")
+DOWNLOADS_DIR = os.path.expanduser("~/storage/downloads")
 SPREADSHEET_NAME = "INFERNO_Clan_Database_Master"
 ACTIVE_STATUSES = {"Актив", "Отпуск", "Неактив >7д"}
 ALL_STATUSES = {"Актив", "Отпуск", "Неактив >7д", "Вышел", "Кик / ЧС"}
@@ -117,7 +119,110 @@ def tool_get_blacklist(_args):
         return "Чёрный список пуст."
     return f"Чёрный список ({len(res)}):\n" + "\n".join(res[:30])
 
+def tool_get_recent_logs(args):
+    log_type = str(args.get("log_type", "movements")).strip().lower()
+    limit = int(args.get("limit", 15))
+    limit = max(1, min(limit, 50))
+    sheet_name = "История_ников" if log_type in {"nicks", "nick", "история_ников"} else "Лог_движений"
+    rows = get_spreadsheet().worksheet(sheet_name).get_all_values()
+    if len(rows) <= 1:
+        return f"Лист '{sheet_name}' пуст."
+    recent = rows[-limit:]
+    lines = [f"Последние {len(recent)} записей из '{sheet_name}':"]
+    for r in recent:
+        lines.append(" | ".join(c.strip() for c in r if c.strip()))
+    return "\n".join(lines)
+
+# --- Работа с дампами чатов (dump / dchat) ---
+
+def tool_list_chat_dumps(_args):
+    if not os.path.isdir(DOWNLOADS_DIR):
+        return f"Папка {DOWNLOADS_DIR} не найдена."
+    files = glob.glob(os.path.join(DOWNLOADS_DIR, "*.txt"))
+    files = [f for f in files if os.path.getsize(f) > 0]
+    files.sort(key=lambda f: os.path.getmtime(f), reverse=True)
+    if not files:
+        return "Непустых .txt дампов в Загрузках не найдено."
+    lines = ["Доступные дампы чатов в ~/storage/downloads:"]
+    for f in files[:15]:
+        name = os.path.basename(f)
+        kb = round(os.path.getsize(f) / 1024, 1)
+        dt = datetime.fromtimestamp(os.path.getmtime(f)).strftime("%d.%m %H:%M")
+        lines.append(f"- {name} ({kb} KB, обновлён {dt})")
+    return "\n".join(lines)
+
+def tool_read_chat_dump(args):
+    filename = str(args.get("filename", "")).strip()
+    keyword = str(args.get("keyword", "")).strip().lower()
+    tail_lines = int(args.get("tail_lines", 120))
+    tail_lines = max(10, min(tail_lines, 400))
+
+    if filename:
+        path = os.path.join(DOWNLOADS_DIR, os.path.basename(filename))
+    else:
+        candidates = glob.glob(os.path.join(DOWNLOADS_DIR, "dump_*.txt"))
+        if not candidates:
+            candidates = glob.glob(os.path.join(DOWNLOADS_DIR, "*.txt"))
+        candidates = [f for f in candidates if os.path.getsize(f) > 0]
+        if not candidates:
+            return "Дампы чата в Загрузках не найдены."
+        candidates.sort(key=lambda f: os.path.getmtime(f), reverse=True)
+        path = candidates[0]
+
+    if not os.path.isfile(path):
+        return f"Файл '{os.path.basename(path)}' не найден в Загрузках."
+
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        lines = [line.rstrip("\n") for line in f if line.strip()]
+
+    fname = os.path.basename(path)
+    if keyword:
+        matched = [l for l in lines if keyword in l.lower()]
+        if not matched:
+            return f"В файле {fname} по слову '{keyword}' ничего не найдено."
+        chunk = matched[-tail_lines:]
+        return f"Совпадения по '{keyword}' в {fname} (показано {len(chunk)} из {len(matched)}):\n" + "\n".join(chunk)
+
+    chunk = lines[-tail_lines:]
+    return f"Последние {len(chunk)} строк из {fname} (всего {len(lines)}):\n" + "\n".join(chunk)
+
 # --- Инструменты на запись (с авто-логированием) ---
+
+def tool_add_player(args):
+    pid = str(args.get("player_id", "")).strip()
+    sq_num = args.get("squad_num")
+    nick = str(args.get("nick", "")).strip()
+    contact = str(args.get("contact", "—")).strip() or "—"
+    name = str(args.get("name", "[УТОЧНИТЬ]")).strip() or "[УТОЧНИТЬ]"
+    city = str(args.get("city", "[УТОЧНИТЬ]")).strip() or "[УТОЧНИТЬ]"
+    role = str(args.get("role", "Боец")).strip() or "Боец"
+    note = str(args.get("note", "")).strip()
+
+    if not pid or not sq_num or not nick:
+        return "Ошибка: обязательны player_id, squad_num (1..5) и nick."
+
+    ws = get_players_ws()
+    all_rows = ws.get_all_values()[1:]
+    for r in all_rows:
+        r_id = safe_get(r, 0)
+        r_st = safe_get(r, 6)
+        r_nick = safe_get(r, 4)
+        if r_id == pid:
+            if r_st == "Кик / ЧС":
+                return f"СТОП! Игрок ID {pid} ({r_nick}) находится в ЧЁРНОМ СПИСКЕ! Причина: {safe_get(r, 14)}"
+            if r_st in ACTIVE_STATUSES:
+                return f"Дубликат! Игрок ID {pid} ({r_nick}) уже числится в '{safe_get(r, 1)}' со статусом '{r_st}'."
+
+    sq = f"{sq_num} состав"
+    new_row = [
+        pid, sq, "Основа", "", nick, role, "Актив",
+        "Telegram", contact, "", name, city, "", today_str(), note, "ИИ-Агент"
+    ]
+    ws.append_row(new_row)
+
+    log_ws = get_spreadsheet().worksheet("Лог_движений")
+    log_ws.append_row([today_str(), pid, nick, "Вступление", "—", f"{sq} / Актив", note, "ИИ-Агент"])
+    return f"Боец {nick} (ID: {pid}) добавлен в {sq}. Записано в Лог_движений."
 
 def tool_update_player_status(args):
     pid = str(args.get("player_id", "")).strip()
@@ -240,6 +345,54 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "required": []}
     },
     {
+        "name": "get_recent_logs",
+        "description": "Читает последние записи из Лог_движений (movements) или История_ников (nicks).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "log_type": {"type": "string", "description": "'movements' (Лог_движений) или 'nicks' (История_ников)"},
+                "limit": {"type": "integer", "description": "Сколько последних записей вернуть (по умолчанию 15)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "list_chat_dumps",
+        "description": "Показывает список доступных .txt дампов чатов (dump_1d.txt, dump_2d.txt, other_chat.txt и др.) в Загрузках.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+        "name": "read_chat_dump",
+        "description": "Читает дамп чата из Загрузок (по умолчанию самый свежий dump_*.txt). Поддерживает поиск по ключевому слову.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Имя файла (например dump_1d.txt или other_chat.txt). Если не указано — берёт свежий dump_*.txt"},
+                "keyword": {"type": "string", "description": "Опционально: поиск строк по слову (например 'отпуск', 'ник', 'вышел')"},
+                "tail_lines": {"type": "integer", "description": "Сколько последних строк вернуть (по умолчанию 120)"}
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "add_player",
+        "description": "Добавляет нового бойца в База_игроков (с проверкой на дубли и ЧС) и логирует в Лог_движений.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "player_id": {"type": "string", "description": "Игровой ID"},
+                "squad_num": {"type": "integer", "description": "Номер состава (1..5)"},
+                "nick": {"type": "string", "description": "Игровой ник"},
+                "contact": {"type": "string", "description": "Telegram @тег или контакт"},
+                "name": {"type": "string", "description": "Реальное имя"},
+                "city": {"type": "string", "description": "Город"},
+                "role": {"type": "string", "description": "Роль (по умолчанию Боец)"},
+                "note": {"type": "string", "description": "Примечание"}
+            },
+            "required": ["player_id", "squad_num", "nick"]
+        }
+    },
+    {
         "name": "update_player_status",
         "description": "Меняет статус игрока и/или переводит его в другой состав в База_игроков, логируя в Лог_движений.",
         "inputSchema": {
@@ -274,6 +427,10 @@ HANDLERS = {
     "get_squad_roster": tool_get_squad_roster,
     "get_inactive_players": tool_get_inactive_players,
     "get_blacklist": tool_get_blacklist,
+    "get_recent_logs": tool_get_recent_logs,
+    "list_chat_dumps": tool_list_chat_dumps,
+    "read_chat_dump": tool_read_chat_dump,
+    "add_player": tool_add_player,
     "update_player_status": tool_update_player_status,
     "change_player_nick": tool_change_player_nick,
 }
@@ -296,7 +453,7 @@ def handle_request(req):
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "inferno-mcp", "version": "0.2.0"}
+                "serverInfo": {"name": "inferno-mcp", "version": "0.3.0"}
             }
         }
     elif method == "notifications/initialized":
