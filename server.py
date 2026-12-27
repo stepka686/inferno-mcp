@@ -156,8 +156,7 @@ def tool_make_chat_dump(args):
         err = (res.stderr or "").strip()
         if res.returncode != 0:
             return f"Ошибка dump_smart.py (код {res.returncode}): {err or out}"
-        return f"Дамп за {days} дн. готов (файл dump_{days}d.txt в Загрузках). Вывод:
-{out[-500:]}"
+        return f"Дамп за {days} дн. готов (файл dump_{days}d.txt в Загрузках). Вывод:\n{out[-500:]}"
     except subprocess.TimeoutExpired:
         return "Таймаут: dump_smart.py работал дольше 90 секунд."
 
