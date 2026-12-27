@@ -3,6 +3,7 @@ import sys
 import json
 import os
 import glob
+import subprocess
 from datetime import datetime
 import gspread
 
@@ -134,6 +135,31 @@ def tool_get_recent_logs(args):
     return "\n".join(lines)
 
 # --- Работа с дампами чатов (dump / dchat) ---
+
+
+def tool_make_chat_dump(args):
+    days = int(args.get("days", 1))
+    days = max(1, min(days, 14))
+    filter_text = str(args.get("filter_text", "")).strip()
+    cmd = [sys.executable, os.path.expanduser("~/dump_smart.py"), str(days)]
+    if filter_text:
+        cmd.append(filter_text)
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=os.path.expanduser("~"),
+            capture_output=True,
+            text=True,
+            timeout=90
+        )
+        out = (res.stdout or "").strip()
+        err = (res.stderr or "").strip()
+        if res.returncode != 0:
+            return f"Ошибка dump_smart.py (код {res.returncode}): {err or out}"
+        return f"Дамп за {days} дн. готов (файл dump_{days}d.txt в Загрузках). Вывод:
+{out[-500:]}"
+    except subprocess.TimeoutExpired:
+        return "Таймаут: dump_smart.py работал дольше 90 секунд."
 
 def tool_list_chat_dumps(_args):
     if not os.path.isdir(DOWNLOADS_DIR):
@@ -357,6 +383,19 @@ TOOLS = [
         }
     },
     {
+{
+        "name": "make_chat_dump",
+        "description": "Запускает скрипт ~/dump_smart.py и делает свежий дамп основного чата клана за указанное число дней (1..14) в Загрузки. После этого можно сразу вызвать read_chat_dump.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "description": "За сколько дней сделать дамп (по умолчанию 1)"},
+                "filter_text": {"type": "string", "description": "Опционально: фильтр по слову/имени"}
+            },
+            "required": []
+        }
+    },
+    {
         "name": "list_chat_dumps",
         "description": "Показывает список доступных .txt дампов чатов (dump_1d.txt, dump_2d.txt, other_chat.txt и др.) в Загрузках.",
         "inputSchema": {"type": "object", "properties": {}, "required": []}
@@ -428,6 +467,7 @@ HANDLERS = {
     "get_inactive_players": tool_get_inactive_players,
     "get_blacklist": tool_get_blacklist,
     "get_recent_logs": tool_get_recent_logs,
+    "make_chat_dump": tool_make_chat_dump,
     "list_chat_dumps": tool_list_chat_dumps,
     "read_chat_dump": tool_read_chat_dump,
     "add_player": tool_add_player,
