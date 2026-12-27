@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import os
+import re
+import html
 import sys
 import time
 import threading
@@ -16,9 +18,22 @@ def tg_call(method, data=None, timeout=35):
     r = requests.post(f"{TG_API}/{method}", json=data or {}, timeout=timeout)
     return r.json()
 
+def md_to_tg_html(text):
+    t = html.escape(text)
+    t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    return t
+
 def send_long(chat_id, text):
     for i in range(0, len(text), 4000):
-        tg_call("sendMessage", {"chat_id": chat_id, "text": text[i:i+4000]})
+        chunk = text[i:i+4000]
+        res = tg_call("sendMessage", {
+            "chat_id": chat_id,
+            "text": md_to_tg_html(chunk),
+            "parse_mode": "HTML"
+        })
+        if not res.get("ok"):
+            tg_call("sendMessage", {"chat_id": chat_id, "text": chunk})
 
 def main():
     if not TG_TOKEN:
