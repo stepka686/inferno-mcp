@@ -4,3 +4,4 @@ creds.json
 __pycache__/
 *.pyc
 .DS_Store
+spy.session*
