@@ -5,35 +5,36 @@ import os
 import glob
 import subprocess
 from datetime import datetime
-import gspread
 
-CREDS_PATH = os.path.expanduser("~/creds.json")
+from db import (
+    ACTIVE_STATUSES,
+    ALL_STATUSES,
+    COL_ID,
+    COL_SQUAD,
+    COL_TYPE,
+    COL_BASE_ID,
+    COL_NICK,
+    COL_ROLE,
+    COL_STATUS,
+    COL_PLATFORM,
+    COL_CONTACT,
+    COL_NAME,
+    COL_CITY,
+    COL_DATE,
+    COL_NOTE,
+    COL_UPDATED_BY,
+    SHEET_PLAYERS,
+    SHEET_NICKS,
+    SHEET_MOVEMENTS,
+    get_spreadsheet,
+    get_worksheet,
+    get_players_ws,
+    get_players_rows,
+    safe_get,
+    today_str,
+)
+
 DOWNLOADS_DIR = os.path.expanduser("~/storage/downloads")
-SPREADSHEET_NAME = "INFERNO_Clan_Database_Master"
-ACTIVE_STATUSES = {"Актив", "Отпуск", "Неактив >7д"}
-ALL_STATUSES = {"Актив", "Отпуск", "Неактив >7д", "Вышел", "Кик / ЧС"}
-
-_sh_cache = None
-
-def get_spreadsheet():
-    global _sh_cache
-    if _sh_cache is None:
-        gc = gspread.service_account(filename=CREDS_PATH)
-        _sh_cache = gc.open(SPREADSHEET_NAME)
-    return _sh_cache
-
-def get_players_ws():
-    return get_spreadsheet().worksheet("База_игроков")
-
-def get_players_rows():
-    rows = get_players_ws().get_all_values()
-    return rows[1:] if len(rows) > 1 else []
-
-def safe_get(row, idx):
-    return row[idx].strip() if idx < len(row) else ""
-
-def today_str():
-    return datetime.now().strftime("%d.%m.%Y")
 
 # --- Инструменты на чтение ---
 
@@ -41,8 +42,8 @@ def tool_get_squad_stats(_args):
     rows = get_players_rows()
     stats = {f"{i} состав": {"total": 0, "Актив": 0, "Отпуск": 0, "Неактив >7д": 0} for i in range(1, 6)}
     for r in rows:
-        sq = safe_get(r, 1)
-        st = safe_get(r, 6)
+        sq = safe_get(r, COL_SQUAD)
+        st = safe_get(r, COL_STATUS)
         if sq in stats and st in ACTIVE_STATUSES:
             stats[sq]["total"] += 1
             stats[sq][st] += 1
@@ -62,14 +63,14 @@ def tool_find_player(args):
     rows = get_players_rows()
     found = []
     for r in rows:
-        pid = safe_get(r, 0)
-        sq = safe_get(r, 1)
-        nick = safe_get(r, 4)
-        role = safe_get(r, 5)
-        status = safe_get(r, 6)
-        contact = safe_get(r, 8)
-        name = safe_get(r, 10)
-        note = safe_get(r, 14)
+        pid = safe_get(r, COL_ID)
+        sq = safe_get(r, COL_SQUAD)
+        nick = safe_get(r, COL_NICK)
+        role = safe_get(r, COL_ROLE)
+        status = safe_get(r, COL_STATUS)
+        contact = safe_get(r, COL_CONTACT)
+        name = safe_get(r, COL_NAME)
+        note = safe_get(r, COL_NOTE)
         haystack = f"{pid} {nick} {contact} {name}".lower()
         if q in haystack:
             found.append(
@@ -86,9 +87,9 @@ def tool_get_squad_roster(args):
     rows = get_players_rows()
     members = []
     for r in rows:
-        if safe_get(r, 1) == target and safe_get(r, 6) in ACTIVE_STATUSES:
+        if safe_get(r, COL_SQUAD) == target and safe_get(r, COL_STATUS) in ACTIVE_STATUSES:
             members.append(
-                f"- {safe_get(r, 4)} (ID: {safe_get(r, 0)}) | {safe_get(r, 5)} | {safe_get(r, 6)} | {safe_get(r, 8)}"
+                f"- {safe_get(r, COL_NICK)} (ID: {safe_get(r, COL_ID)}) | {safe_get(r, COL_ROLE)} | {safe_get(r, COL_STATUS)} | {safe_get(r, COL_CONTACT)}"
             )
     if not members:
         return f"В '{target}' никого не найдено."
@@ -100,11 +101,11 @@ def tool_get_inactive_players(args):
     rows = get_players_rows()
     res = []
     for r in rows:
-        sq = safe_get(r, 1)
-        st = safe_get(r, 6)
+        sq = safe_get(r, COL_SQUAD)
+        st = safe_get(r, COL_STATUS)
         if st in {"Отпуск", "Неактив >7д"} and (target is None or sq == target):
-            note = safe_get(r, 14) or "без примечания"
-            res.append(f"- [{sq}] {safe_get(r, 4)} (ID: {safe_get(r, 0)}) | {st} | Прим: {note}")
+            note = safe_get(r, COL_NOTE) or "без примечания"
+            res.append(f"- [{sq}] {safe_get(r, COL_NICK)} (ID: {safe_get(r, COL_ID)}) | {st} | Прим: {note}")
     if not res:
         return "В отпуске и неактиве никого нет."
     return f"Отпуск / Неактив >7д ({len(res)}):\n" + "\n".join(res)
@@ -113,9 +114,9 @@ def tool_get_blacklist(_args):
     rows = get_players_rows()
     res = []
     for r in rows:
-        if safe_get(r, 6) == "Кик / ЧС":
-            note = safe_get(r, 14) or "причина не указана"
-            res.append(f"- {safe_get(r, 4)} (ID: {safe_get(r, 0)}) | Контакт: {safe_get(r, 8)} | Причина: {note}")
+        if safe_get(r, COL_STATUS) == "Кик / ЧС":
+            note = safe_get(r, COL_NOTE) or "причина не указана"
+            res.append(f"- {safe_get(r, COL_NICK)} (ID: {safe_get(r, COL_ID)}) | Контакт: {safe_get(r, COL_CONTACT)} | Причина: {note}")
     if not res:
         return "Чёрный список пуст."
     return f"Чёрный список ({len(res)}):\n" + "\n".join(res[:30])
@@ -124,8 +125,8 @@ def tool_get_recent_logs(args):
     log_type = str(args.get("log_type", "movements")).strip().lower()
     limit = int(args.get("limit", 15))
     limit = max(1, min(limit, 50))
-    sheet_name = "История_ников" if log_type in {"nicks", "nick", "история_ников"} else "Лог_движений"
-    rows = get_spreadsheet().worksheet(sheet_name).get_all_values()
+    sheet_name = SHEET_NICKS if log_type in {"nicks", "nick", "история_ников"} else SHEET_MOVEMENTS
+    rows = get_worksheet(sheet_name).get_all_values()
     if len(rows) <= 1:
         return f"Лист '{sheet_name}' пуст."
     recent = rows[-limit:]
@@ -142,13 +143,13 @@ def tool_audit_data_quality(_args):
     data_rows = rows[1:]
     issues = []
 
-    # 1. Дубли Игровой_ID (row[0]), игнорируя пустые и "[УТОЧНИТЬ]".
+    # 1. Дубли Игровой_ID, игнорируя пустые и "[УТОЧНИТЬ]".
     id_to_rows = {}
     for idx, r in enumerate(data_rows, start=2):
-        pid = safe_get(r, 0)
+        pid = safe_get(r, COL_ID)
         if not pid or pid.upper() == "[УТОЧНИТЬ]":
             continue
-        id_to_rows.setdefault(pid, []).append((idx, safe_get(r, 4)))
+        id_to_rows.setdefault(pid, []).append((idx, safe_get(r, COL_NICK)))
     
     dupes_found = []
     for pid, entries in id_to_rows.items():
@@ -164,8 +165,8 @@ def tool_audit_data_quality(_args):
     # 2. Перелимит >30 человек в любом из 5 составов (считай только статусы: Актив, Отпуск, Неактив >7д).
     squad_counts = {f"{i} состав": 0 for i in range(1, 6)}
     for r in data_rows:
-        sq = safe_get(r, 1)
-        st = safe_get(r, 6)
+        sq = safe_get(r, COL_SQUAD)
+        st = safe_get(r, COL_STATUS)
         if sq in squad_counts and st in ACTIVE_STATUSES:
             squad_counts[sq] += 1
     
@@ -179,16 +180,16 @@ def tool_audit_data_quality(_args):
     else:
         issues.append("2. Перелимит в составах: отсутствует.")
 
-    # 3. Активные игроки, у которых осталось "[УТОЧНИТЬ]" в Игровой_ID (row[0]), Имя (row[10]) или Город (row[11]).
+    # 3. Активные игроки, у которых осталось "[УТОЧНИТЬ]" в Игровой_ID, Имя или Город.
     unresolved_found = []
     for idx, r in enumerate(data_rows, start=2):
-        st = safe_get(r, 6)
+        st = safe_get(r, COL_STATUS)
         if st in ACTIVE_STATUSES:
-            pid = safe_get(r, 0)
-            name = safe_get(r, 10)
-            city = safe_get(r, 11)
-            nick = safe_get(r, 4)
-            sq = safe_get(r, 1)
+            pid = safe_get(r, COL_ID)
+            name = safe_get(r, COL_NAME)
+            city = safe_get(r, COL_CITY)
+            nick = safe_get(r, COL_NICK)
+            sq = safe_get(r, COL_SQUAD)
             fields_with_placeholder = []
             if pid.upper() == "[УТОЧНИТЬ]":
                 fields_with_placeholder.append("Игровой_ID")
@@ -204,21 +205,21 @@ def tool_audit_data_quality(_args):
     else:
         issues.append("3. Активные игроки с '[УТОЧНИТЬ]': не обнаружены.")
 
-    # 4. «Висящие» твинки (row[2] == "Твинк" в активном статусе), у которых Основа_ID (row[3]) отсутствует в базе или основа уже в статусе "Вышел" / "Кик / ЧС".
+    # 4. «Висящие» твинки, у которых Основа_ID отсутствует в базе или основа уже в статусе "Вышел" / "Кик / ЧС".
     pid_to_player = {}
     for r in data_rows:
-        pid = safe_get(r, 0)
+        pid = safe_get(r, COL_ID)
         if pid and pid.upper() != "[УТОЧНИТЬ]":
             pid_to_player[pid] = r
 
     hanging_twinks = []
     for idx, r in enumerate(data_rows, start=2):
-        rtype = safe_get(r, 2)
-        st = safe_get(r, 6)
+        rtype = safe_get(r, COL_TYPE)
+        st = safe_get(r, COL_STATUS)
         if rtype.lower() == "твинк" and st in ACTIVE_STATUSES:
-            base_id = safe_get(r, 3)
-            nick = safe_get(r, 4)
-            sq = safe_get(r, 1)
+            base_id = safe_get(r, COL_BASE_ID)
+            nick = safe_get(r, COL_NICK)
+            sq = safe_get(r, COL_SQUAD)
             reason_str = ""
             if not base_id or base_id.upper() == "[УТОЧНИТЬ]":
                 reason_str = "Основа_ID не указан"
@@ -226,12 +227,12 @@ def tool_audit_data_quality(_args):
                 reason_str = f"Основа_ID ({base_id}) отсутствует в базе"
             else:
                 base_row = pid_to_player[base_id]
-                base_status = safe_get(base_row, 6)
+                base_status = safe_get(base_row, COL_STATUS)
                 if base_status in {"Вышел", "Кик / ЧС"}:
-                    reason_str = f"Основа ({safe_get(base_row, 4)}, ID: {base_id}) в статусе '{base_status}'"
+                    reason_str = f"Основа ({safe_get(base_row, COL_NICK)}, ID: {base_id}) в статусе '{base_status}'"
             
             if reason_str:
-                hanging_twinks.append(f"- [{sq}] Твинк {nick} (ID: {safe_get(r, 0)}, стр. {idx}): {reason_str}")
+                hanging_twinks.append(f"- [{sq}] Твинк {nick} (ID: {safe_get(r, COL_ID)}, стр. {idx}): {reason_str}")
 
     if hanging_twinks:
         issues.append("4. Висящие твинки:\n" + "\n".join(hanging_twinks))
@@ -335,14 +336,14 @@ def tool_add_player(args):
     ws = get_players_ws()
     all_rows = ws.get_all_values()[1:]
     for r in all_rows:
-        r_id = safe_get(r, 0)
-        r_st = safe_get(r, 6)
-        r_nick = safe_get(r, 4)
+        r_id = safe_get(r, COL_ID)
+        r_st = safe_get(r, COL_STATUS)
+        r_nick = safe_get(r, COL_NICK)
         if r_id == pid:
             if r_st == "Кик / ЧС":
-                return f"СТОП! Игрок ID {pid} ({r_nick}) находится в ЧЁРНОМ СПИСКЕ! Причина: {safe_get(r, 14)}"
+                return f"СТОП! Игрок ID {pid} ({r_nick}) находится в ЧЁРНОМ СПИСКЕ! Причина: {safe_get(r, COL_NOTE)}"
             if r_st in ACTIVE_STATUSES:
-                return f"Дубликат! Игрок ID {pid} ({r_nick}) уже числится в '{safe_get(r, 1)}' со статусом '{r_st}'."
+                return f"Дубликат! Игрок ID {pid} ({r_nick}) уже числится в '{safe_get(r, COL_SQUAD)}' со статусом '{r_st}'."
 
     sq = f"{sq_num} состав"
     new_row = [
@@ -351,7 +352,7 @@ def tool_add_player(args):
     ]
     ws.append_row(new_row)
 
-    log_ws = get_spreadsheet().worksheet("Лог_движений")
+    log_ws = get_worksheet(SHEET_MOVEMENTS)
     log_ws.append_row([today_str(), pid, nick, contact, "Вступление", "-", sq, note or "Добавлен через ИИ-Агента"])
     return f"Боец {nick} (ID: {pid}) добавлен в {sq}. Записано в Лог_движений."
 
@@ -371,7 +372,7 @@ def tool_update_player_status(args):
     row_idx = None
     target_row = None
     for i, r in enumerate(all_rows[1:], start=2):
-        if safe_get(r, 0) == pid:
+        if safe_get(r, COL_ID) == pid:
             row_idx = i
             target_row = r
             break
@@ -379,28 +380,28 @@ def tool_update_player_status(args):
     if row_idx is None:
         return f"Игрок с ID '{pid}' не найден в База_игроков."
 
-    old_sq = safe_get(target_row, 1)
-    nick = safe_get(target_row, 4)
-    old_st = safe_get(target_row, 6)
+    old_sq = safe_get(target_row, COL_SQUAD)
+    nick = safe_get(target_row, COL_NICK)
+    old_st = safe_get(target_row, COL_STATUS)
 
     changes = []
     if new_squad_num:
         new_sq = f"{new_squad_num} состав"
-        ws.update_cell(row_idx, 2, new_sq)
+        ws.update_cell(row_idx, COL_SQUAD + 1, new_sq)
         changes.append(f"состав: {old_sq} -> {new_sq}")
     if new_status:
-        ws.update_cell(row_idx, 7, new_status)
+        ws.update_cell(row_idx, COL_STATUS + 1, new_status)
         changes.append(f"статус: {old_st} -> {new_status}")
     if reason:
-        ws.update_cell(row_idx, 15, reason)
-    ws.update_cell(row_idx, 16, "ИИ-Агент")
+        ws.update_cell(row_idx, COL_NOTE + 1, reason)
+    ws.update_cell(row_idx, COL_UPDATED_BY + 1, "ИИ-Агент")
 
     if not changes:
         return "Не указаны ни new_status, ни new_squad_num — менять нечего."
 
-    log_ws = get_spreadsheet().worksheet("Лог_движений")
+    log_ws = get_worksheet(SHEET_MOVEMENTS)
     event = new_status if new_status else "Перевод"
-    contact = ws.cell(row_idx, 9).value or ""
+    contact = ws.cell(row_idx, COL_CONTACT + 1).value or ""
     log_ws.append_row([
         today_str(), pid, nick, contact, event, f"{old_sq} / {old_st}", "; ".join(changes), reason or "ИИ-Агент"
     ])
@@ -419,7 +420,7 @@ def tool_change_player_nick(args):
     row_idx = None
     target_row = None
     for i, r in enumerate(all_rows[1:], start=2):
-        if safe_get(r, 0) == pid:
+        if safe_get(r, COL_ID) == pid:
             row_idx = i
             target_row = r
             break
@@ -427,12 +428,12 @@ def tool_change_player_nick(args):
     if row_idx is None:
         return f"Игрок с ID '{pid}' не найден."
 
-    old_nick = safe_get(target_row, 4)
-    contact = safe_get(target_row, 8)
-    ws.update_cell(row_idx, 5, new_nick)
-    ws.update_cell(row_idx, 16, "ИИ-Агент")
+    old_nick = safe_get(target_row, COL_NICK)
+    contact = safe_get(target_row, COL_CONTACT)
+    ws.update_cell(row_idx, COL_NICK + 1, new_nick)
+    ws.update_cell(row_idx, COL_UPDATED_BY + 1, "ИИ-Агент")
 
-    hist_ws = get_spreadsheet().worksheet("История_ников")
+    hist_ws = get_worksheet(SHEET_NICKS)
     hist_ws.append_row([
         today_str(), pid, contact, old_nick, new_nick, payment, "", "ИИ-Агент"
     ])
