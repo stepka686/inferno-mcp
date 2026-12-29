@@ -134,6 +134,112 @@ def tool_get_recent_logs(args):
         lines.append(" | ".join(c.strip() for c in r if c.strip()))
     return "\n".join(lines)
 
+def tool_audit_data_quality(_args):
+    rows = get_players_ws().get_all_values()
+    if len(rows) <= 1:
+        return "База игроков пуста."
+    
+    data_rows = rows[1:]
+    issues = []
+
+    # 1. Дубли Игровой_ID (row[0]), игнорируя пустые и "[УТОЧНИТЬ]".
+    id_to_rows = {}
+    for idx, r in enumerate(data_rows, start=2):
+        pid = safe_get(r, 0)
+        if not pid or pid.upper() == "[УТОЧНИТЬ]":
+            continue
+        id_to_rows.setdefault(pid, []).append((idx, safe_get(r, 4)))
+    
+    dupes_found = []
+    for pid, entries in id_to_rows.items():
+        if len(entries) > 1:
+            nick_list = ", ".join(f"{nick} (стр. {row_idx})" for row_idx, nick in entries)
+            dupes_found.append(f"- ID {pid}: встречен {len(entries)} раз ({nick_list})")
+    
+    if dupes_found:
+        issues.append("1. Дубли Игровой_ID:\n" + "\n".join(dupes_found))
+    else:
+        issues.append("1. Дубли Игровой_ID: не обнаружены.")
+
+    # 2. Перелимит >30 человек в любом из 5 составов (считай только статусы: Актив, Отпуск, Неактив >7д).
+    squad_counts = {f"{i} состав": 0 for i in range(1, 6)}
+    for r in data_rows:
+        sq = safe_get(r, 1)
+        st = safe_get(r, 6)
+        if sq in squad_counts and st in ACTIVE_STATUSES:
+            squad_counts[sq] += 1
+    
+    overlimit_found = []
+    for sq, cnt in squad_counts.items():
+        if cnt > 30:
+            overlimit_found.append(f"- {sq}: {cnt}/30 человек")
+    
+    if overlimit_found:
+        issues.append("2. Перелимит в составах (>30):\n" + "\n".join(overlimit_found))
+    else:
+        issues.append("2. Перелимит в составах: отсутствует.")
+
+    # 3. Активные игроки, у которых осталось "[УТОЧНИТЬ]" в Игровой_ID (row[0]), Имя (row[10]) или Город (row[11]).
+    unresolved_found = []
+    for idx, r in enumerate(data_rows, start=2):
+        st = safe_get(r, 6)
+        if st in ACTIVE_STATUSES:
+            pid = safe_get(r, 0)
+            name = safe_get(r, 10)
+            city = safe_get(r, 11)
+            nick = safe_get(r, 4)
+            sq = safe_get(r, 1)
+            fields_with_placeholder = []
+            if pid.upper() == "[УТОЧНИТЬ]":
+                fields_with_placeholder.append("Игровой_ID")
+            if name.upper() == "[УТОЧНИТЬ]":
+                fields_with_placeholder.append("Имя")
+            if city.upper() == "[УТОЧНИТЬ]":
+                fields_with_placeholder.append("Город")
+            if fields_with_placeholder:
+                unresolved_found.append(f"- [{sq}] {nick} (ID: {pid or 'пусто'}, стр. {idx}): уточнить {', '.join(fields_with_placeholder)}")
+
+    if unresolved_found:
+        issues.append("3. Активные игроки с незаполненными '[УТОЧНИТЬ]':\n" + "\n".join(unresolved_found))
+    else:
+        issues.append("3. Активные игроки с '[УТОЧНИТЬ]': не обнаружены.")
+
+    # 4. «Висящие» твинки (row[2] == "Твинк" в активном статусе), у которых Основа_ID (row[3]) отсутствует в базе или основа уже в статусе "Вышел" / "Кик / ЧС".
+    pid_to_player = {}
+    for r in data_rows:
+        pid = safe_get(r, 0)
+        if pid and pid.upper() != "[УТОЧНИТЬ]":
+            pid_to_player[pid] = r
+
+    hanging_twinks = []
+    for idx, r in enumerate(data_rows, start=2):
+        rtype = safe_get(r, 2)
+        st = safe_get(r, 6)
+        if rtype.lower() == "твинк" and st in ACTIVE_STATUSES:
+            base_id = safe_get(r, 3)
+            nick = safe_get(r, 4)
+            sq = safe_get(r, 1)
+            reason_str = ""
+            if not base_id or base_id.upper() == "[УТОЧНИТЬ]":
+                reason_str = "Основа_ID не указан"
+            elif base_id not in pid_to_player:
+                reason_str = f"Основа_ID ({base_id}) отсутствует в базе"
+            else:
+                base_row = pid_to_player[base_id]
+                base_status = safe_get(base_row, 6)
+                if base_status in {"Вышел", "Кик / ЧС"}:
+                    reason_str = f"Основа ({safe_get(base_row, 4)}, ID: {base_id}) в статусе '{base_status}'"
+            
+            if reason_str:
+                hanging_twinks.append(f"- [{sq}] Твинк {nick} (ID: {safe_get(r, 0)}, стр. {idx}): {reason_str}")
+
+    if hanging_twinks:
+        issues.append("4. Висящие твинки:\n" + "\n".join(hanging_twinks))
+    else:
+        issues.append("4. Висящие твинки: не обнаружены.")
+
+    return "Отчёт проверки качества данных Базы игроков:\n\n" + "\n\n".join(issues)
+
 # --- Работа с дампами чатов (dump / dchat) ---
 
 
@@ -246,7 +352,7 @@ def tool_add_player(args):
     ws.append_row(new_row)
 
     log_ws = get_spreadsheet().worksheet("Лог_движений")
-    log_ws.append_row([today_str(), pid, nick, "Вступление", "—", f"{sq} / Актив", note, "ИИ-Агент"])
+    log_ws.append_row([today_str(), pid, nick, contact, "Вступление", "-", sq, note or "Добавлен через ИИ-Агента"])
     return f"Боец {nick} (ID: {pid}) добавлен в {sq}. Записано в Лог_движений."
 
 def tool_update_player_status(args):
@@ -294,8 +400,9 @@ def tool_update_player_status(args):
 
     log_ws = get_spreadsheet().worksheet("Лог_движений")
     event = new_status if new_status else "Перевод"
+    contact = ws.cell(row_idx, 9).value or ""
     log_ws.append_row([
-        today_str(), pid, nick, event, f"{old_sq} / {old_st}", "; ".join(changes), reason, "ИИ-Агент"
+        today_str(), pid, nick, contact, event, f"{old_sq} / {old_st}", "; ".join(changes), reason or "ИИ-Агент"
     ])
     return f"Обновлено для {nick} (ID: {pid}): {', '.join(changes)}. Записано в Лог_движений."
 
@@ -455,6 +562,11 @@ TOOLS = [
             },
             "required": ["player_id", "new_nick"]
         }
+    },
+    {
+        "name": "audit_data_quality",
+        "description": "Проверка качества данных в База_игроков: дубли ID, перелимит в составах (>30), незаполненные '[УТОЧНИТЬ]' у активных игроков, висящие твинки.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []}
     }
 ]
 
@@ -471,6 +583,7 @@ HANDLERS = {
     "add_player": tool_add_player,
     "update_player_status": tool_update_player_status,
     "change_player_nick": tool_change_player_nick,
+    "audit_data_quality": tool_audit_data_quality,
 }
 
 # --- MCP JSON-RPC 2.0 цикл ---
