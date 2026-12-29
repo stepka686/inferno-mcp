@@ -1,3 +1,4 @@
+import base64
 #!/usr/bin/env python3
 import os
 import re
@@ -24,16 +25,20 @@ def md_to_tg_html(text):
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
     return t
 
-def send_long(chat_id, text):
+def send_long(chat_id, text, reply_markup=None):
     for i in range(0, len(text), 4000):
         chunk = text[i:i+4000]
-        res = tg_call("sendMessage", {
+        data = {
             "chat_id": chat_id,
             "text": md_to_tg_html(chunk),
             "parse_mode": "HTML"
-        })
+        }
+        if reply_markup and i + 4000 >= len(text):
+            data["reply_markup"] = reply_markup
+        res = tg_call("sendMessage", data)
         if not res.get("ok"):
-            tg_call("sendMessage", {"chat_id": chat_id, "text": chunk})
+            data.pop("parse_mode", None)
+            tg_call("sendMessage", data)
 
 def main():
     if not TG_TOKEN:
@@ -61,9 +66,102 @@ def main():
 
                 for upd in res.get("result", []):
                     offset = upd["update_id"] + 1
+
+                    # Handle callback_query
+                    cbq = upd.get("callback_query")
+                    if cbq:
+                        user_id = cbq["from"]["id"]
+                        if user_id not in ALLOWED_IDS:
+                            tg_call("answerCallbackQuery", {"callback_query_id": cbq["id"], "text": "⛔ Нет доступа"})
+                            continue
+
+                        chat_id = cbq["message"]["chat"]["id"]
+                        message_id = cbq["message"]["message_id"]
+                        data_val = cbq.get("data", "")
+
+                        tg_call("answerCallbackQuery", {"callback_query_id": cbq["id"]})
+
+                        try:
+                            tg_call("editMessageReplyMarkup", {
+                                "chat_id": chat_id,
+                                "message_id": message_id,
+                                "reply_markup": {"inline_keyboard": []}
+                            })
+                        except Exception:
+                            pass
+
+                        user_text = "Да" if data_val == "confirm_yes" else "Отмена"
+                        
+                        # Process as user message
+                        status_msg = tg_call("sendMessage", {"chat_id": chat_id, "text": f"👤 <b>{user_text}</b>", "parse_mode": "HTML"})
+                        status_id = status_msg.get("result", {}).get("message_id")
+
+                        history = histories.setdefault(chat_id, [])
+                        history.append({"role": "user", "parts": [{"text": user_text}]})
+                        if len(history) > 30:
+                            histories[chat_id] = history[-30:]
+                            history = histories[chat_id]
+
+                        try:
+                            while True:
+                                data = ask_gemini(history, gemini_tools)
+                                cand = data["candidates"][0]["content"]
+                                history.append(cand)
+                                parts = cand.get("parts", [])
+
+                                fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+                                if not fn_calls:
+                                    reply = "\n".join(p["text"] for p in parts if "text" in p).strip() or "Пустой ответ."
+                                    if status_id:
+                                        try:
+                                            tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+                                        except Exception:
+                                            pass
+                                    
+                                    lower_reply = reply.lower()
+                                    reply_markup = None
+                                    if any(k in lower_reply for k in ["подтверд", "применить", "выполнить"]) and "?" in reply:
+                                        reply_markup = {
+                                            "inline_keyboard": [[
+                                                {"text": "✅ Подтвердить", "callback_data": "confirm_yes"},
+                                                {"text": "❌ Отмена", "callback_data": "confirm_no"}
+                                            ]]
+                                        }
+                                    send_long(chat_id, reply, reply_markup=reply_markup)
+                                    break
+
+                                fn_responses = []
+                                for fc in fn_calls:
+                                    name = fc["name"]
+                                    args = fc.get("args", {})
+                                    if status_id:
+                                        tg_call("editMessageText", {
+                                            "chat_id": chat_id,
+                                            "message_id": status_id,
+                                            "text": f"⚙️ [MCP] вызываю {name}..."
+                                        })
+                                    with mcp_lock:
+                                        result = mcp.call_tool(name, args)
+                                    fn_responses.append({
+                                        "functionResponse": {
+                                            "name": name,
+                                            "response": {"result": result}
+                                        }
+                                    })
+                                history.append({"role": "user", "parts": fn_responses})
+
+                        except Exception as e:
+                            err_text = f"❌ Ошибка: {re.sub('bot[0-9]+:[A-Za-z0-9_-]+', 'bot***', str(e))}"
+                            if status_id:
+                                tg_call("editMessageText", {"chat_id": chat_id, "message_id": status_id, "text": err_text})
+                            else:
+                                tg_call("sendMessage", {"chat_id": chat_id, "text": err_text})
+                        continue
+
                     msg = upd.get("message") or {}
-                    text = (msg.get("text") or "").strip()
-                    if not text:
+                    text = (msg.get("text") or msg.get("caption") or "").strip()
+                    photo = msg.get("photo")
+                    if not text and not photo:
                         continue
 
                     chat_id = msg["chat"]["id"]
@@ -101,7 +199,18 @@ def main():
                     status_id = status_msg.get("result", {}).get("message_id")
 
                     history = histories.setdefault(chat_id, [])
-                    history.append({"role": "user", "parts": [{"text": text}]})
+                    user_parts = []
+                    if photo:
+                        try:
+                            f_info = tg_call("getFile", {"file_id": photo[-1]["file_id"]})
+                            if f_info.get("ok"):
+                                f_path = f_info["result"]["file_path"]
+                                img_b = requests.get(f"https://api.telegram.org/file/bot{TG_TOKEN}/{f_path}", timeout=30).content
+                                user_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(img_b).decode()}})
+                        except Exception as _e:
+                            print(f"Ошибка загрузки фото: {_e}", flush=True)
+                    user_parts.append({"text": text or "Посмотри на это изображение и разбери, что на нём."})
+                    history.append({"role": "user", "parts": user_parts})
                     if len(history) > 30:
                         histories[chat_id] = history[-30:]
                         history = histories[chat_id]
@@ -117,8 +226,21 @@ def main():
                             if not fn_calls:
                                 reply = "\n".join(p["text"] for p in parts if "text" in p).strip() or "Пустой ответ."
                                 if status_id:
-                                    tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
-                                send_long(chat_id, reply)
+                                    try:
+                                        tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+                                    except Exception:
+                                        pass
+                                
+                                lower_reply = reply.lower()
+                                reply_markup = None
+                                if any(k in lower_reply for k in ["подтверд", "применить", "выполнить"]) and "?" in reply:
+                                    reply_markup = {
+                                        "inline_keyboard": [[
+                                            {"text": "✅ Подтвердить", "callback_data": "confirm_yes"},
+                                            {"text": "❌ Отмена", "callback_data": "confirm_no"}
+                                        ]]
+                                    }
+                                send_long(chat_id, reply, reply_markup=reply_markup)
                                 break
 
                             fn_responses = []
@@ -142,14 +264,11 @@ def main():
                             history.append({"role": "user", "parts": fn_responses})
 
                     except Exception as e:
+                        err_text = f"❌ Ошибка: {re.sub('bot[0-9]+:[A-Za-z0-9_-]+', 'bot***', str(e))}"
                         if status_id:
-                            tg_call("editMessageText", {
-                                "chat_id": chat_id,
-                                "message_id": status_id,
-                                "text": f"❌ Ошибка: {e}"
-                            })
+                            tg_call("editMessageText", {"chat_id": chat_id, "message_id": status_id, "text": err_text})
                         else:
-                            tg_call("sendMessage", {"chat_id": chat_id, "text": f"❌ Ошибка: {e}"})
+                            tg_call("sendMessage", {"chat_id": chat_id, "text": err_text})
 
             except requests.exceptions.RequestException:
                 time.sleep(3)

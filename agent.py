@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import requests
 
 
@@ -95,15 +96,29 @@ def ask_gemini(contents, gemini_tools):
         "contents": contents,
         "tools": gemini_tools
     }
-    r = requests.post(
-        URL,
-        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
-        json=payload,
-        timeout=60
-    )
-    if r.status_code != 200:
-        raise RuntimeError(f"Gemini API {r.status_code}: {r.text[:300]}")
-    return r.json()
+    for attempt in range(4):
+        try:
+            r = requests.post(
+                URL,
+                headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+                json=payload,
+                timeout=60
+            )
+        except requests.exceptions.RequestException as e:
+            if attempt < 3:
+                delay = 3 if attempt == 0 else 6
+                print(f"Gemini network error ({e}), повтор {attempt + 1}/3...", flush=True)
+                time.sleep(delay)
+                continue
+            raise RuntimeError(f"Gemini API network error: {e}")
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+            delay = 3 if attempt == 0 else 6
+            print(f"Gemini {r.status_code}, повтор {attempt + 1}/3...", flush=True)
+            time.sleep(delay)
+            continue
+        if r.status_code != 200:
+            raise RuntimeError(f"Gemini API {r.status_code}: {r.text[:300]}")
+        return r.json()
 
 def main():
     if not GEMINI_API_KEY:
