@@ -51,6 +51,142 @@ def main():
     gemini_tools = mcp_to_gemini_tools(tools)
     histories = {}
 
+    import datetime
+    import json
+
+    MONTHS = {
+        'январ': 1, 'феврал': 2, 'март': 3, 'апрел': 4, 'май': 5, 'юн': 6,
+        'юл': 7, 'август': 8, 'сентябр': 9, 'октябр': 10, 'ноябр': 11, 'декабр': 12
+    }
+
+    def parse_return_date(note_text):
+        if not note_text:
+            return None
+        today = datetime.date.today()
+        current_year = today.year
+        
+        m = re.search(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', note_text)
+        if m:
+            day = int(m.group(1))
+            month = int(m.group(2))
+            year_str = m.group(3)
+            if year_str:
+                year = int(year_str)
+                if year < 100:
+                    year += 2000
+            else:
+                year = current_year
+            try:
+                return datetime.date(year, month, day)
+            except ValueError:
+                pass
+
+        m2 = re.search(r'до\s+(\d{1,2})\s+([а-яА-ЯёЁ]+)', note_text.lower())
+        if m2:
+            day = int(m2.group(1))
+            month_word = m2.group(2)
+            month = None
+            for k, v in MONTHS.items():
+                if month_word.startswith(k):
+                    month = v
+                    break
+            if month:
+                try:
+                    return datetime.date(current_year, month, day)
+                except ValueError:
+                    pass
+                    
+        return None
+
+    def get_inactive_players_list():
+        try:
+            with mcp_lock:
+                res = mcp.call_tool("get_inactive_players", {})
+        except Exception as e:
+            print(f"Error calling get_inactive_players: {e}")
+            return []
+
+        data = res
+        if isinstance(res, str):
+            try:
+                data = json.loads(res)
+            except Exception:
+                data = []
+
+        players = []
+        if isinstance(data, list):
+            players = data
+        elif isinstance(data, dict):
+            players = data.get("players", data.get("inactive", data.get("result", [])))
+            if not isinstance(players, list):
+                players = list(data.values())
+
+        normalized = []
+        for p in players:
+            if isinstance(p, dict):
+                status = str(p.get("status", p.get("статус", ""))).strip()
+                note = str(p.get("note", p.get("примечание", ""))).strip()
+                nick = str(p.get("nick", p.get("ник", p.get("name", "")))).strip()
+                player_id = str(p.get("player_id", p.get("id", ""))).strip()
+                normalized.append({"status": status, "note": note, "nick": nick, "player_id": player_id})
+            elif isinstance(p, str):
+                normalized.append({"status": "Отпуск" if "отпуск" in p.lower() else "", "note": p, "nick": p, "player_id": ""})
+        return normalized
+
+    def check_vacations(chat_id=None):
+        today = datetime.date.today()
+        players = get_inactive_players_list()
+        overdue = []
+        
+        for p in players:
+            status = p.get("status", "").lower()
+            if "отпуск" in status:
+                note = p.get("note", "")
+                ret_date = parse_return_date(note)
+                if ret_date and ret_date <= today:
+                    p["return_date"] = ret_date
+                    overdue.append(p)
+                    
+        target_chats = [chat_id] if chat_id else list(ALLOWED_IDS)
+        if not target_chats:
+            return
+
+        if not overdue:
+            if chat_id:
+                for cid in target_chats:
+                    send_long(cid, "✅ Просроченных отпусков нет")
+            return
+
+        lines = ["🏖 <b>Обнаружены просроченные отпуска:</b>\n"]
+        for p in overdue:
+            nick = p.get("nick") or "Без ника"
+            pid = p.get("player_id") or ""
+            note = p.get("note") or "нет примечания"
+            rdate = p.get("return_date")
+            lines.append(f"• <b>{nick}</b> (ID: <code>{pid}</code>)\n  Дата возврата: {rdate}\n  Примечание: {note}")
+        
+        lines.append("\n💡 <i>Предложение:</i> переведите этих игроков в статус «Актив» (можно отправить задачу боту, например: <i>«Переведи игрока [ник] в Актив»</i>).")
+        text_msg = "\n".join(lines)
+        
+        for cid in target_chats:
+            send_long(cid, text_msg)
+
+    def vacation_background_loop():
+        last_checked_date = None
+        while True:
+            try:
+                now = datetime.datetime.now()
+                today_date = now.date()
+                if now.hour >= 10 and last_checked_date != today_date:
+                    check_vacations()
+                    last_checked_date = today_date
+            except Exception as e:
+                print(f"Error in vacation_background_loop: {e}")
+            time.sleep(600)
+
+    vac_thread = threading.Thread(target=vacation_background_loop, daemon=True)
+    vac_thread.start()
+
     print(f"🤖 INFERNO TG-Агент запущен! MCP-инструментов: {len(tools)}")
     if not ALLOWED_IDS:
         print("⚠️ ALLOWED_TG_IDS пуст — напиши боту любое сообщение, чтобы увидеть свой ID.")
@@ -188,6 +324,10 @@ def main():
                     if text == "/reset":
                         histories.pop(chat_id, None)
                         tg_call("sendMessage", {"chat_id": chat_id, "text": "🧹 История диалога очищена."})
+                        continue
+
+                    if text == "/vacations":
+                        check_vacations(chat_id=chat_id)
                         continue
 
                     if text == "/tools":
