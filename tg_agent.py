@@ -89,6 +89,8 @@ def main():
     tools = mcp.list_tools()
     gemini_tools = mcp_to_gemini_tools(tools)
     histories = {}
+    pending_writes = {}
+    WRITE_TOOLS = {"add_player", "update_player_status", "change_player_nick"}
 
     import datetime
     import json
@@ -253,6 +255,54 @@ def main():
                         except Exception:
                             pass
 
+                        if data_val == "write_cancel":
+                            pending_writes.pop(chat_id, None)
+                            h = histories.get(chat_id, [])
+                            if h and h[-1].get("role") == "model" and any("functionCall" in p for p in h[-1].get("parts", [])):
+                                h.pop()
+                            tg_call("sendMessage", {"chat_id": chat_id, "text": "❌ Запись в таблицу отменена."})
+                            continue
+
+                        if data_val == "write_confirm":
+                            pending = pending_writes.pop(chat_id, None)
+                            if not pending:
+                                tg_call("sendMessage", {"chat_id": chat_id, "text": "⚠️ Нет ожидающих действий."})
+                                continue
+                            status_msg = tg_call("sendMessage", {"chat_id": chat_id, "text": "⚙️ Выполняю подтверждённую запись..."})
+                            status_id = status_msg.get("result", {}).get("message_id")
+                            history = histories.setdefault(chat_id, [])
+                            try:
+                                fn_responses = []
+                                for fc in pending:
+                                    name = fc["name"]
+                                    args = fc.get("args", {})
+                                    with mcp_lock:
+                                        result = mcp.call_tool(name, args)
+                                    fn_responses.append({
+                                        "functionResponse": {
+                                            "name": name,
+                                            "response": {"result": result}
+                                        }
+                                    })
+                                history.append({"role": "user", "parts": fn_responses})
+                                data = ask_gemini(history, gemini_tools)
+                                cand = data["candidates"][0]["content"]
+                                history.append(cand)
+                                reply = "\n".join(p["text"] for p in cand.get("parts", []) if "text" in p).strip() or "✅ Готово."
+                                if status_id:
+                                    try:
+                                        tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+                                    except Exception:
+                                        pass
+                                send_long(chat_id, reply)
+                            except Exception as e:
+                                err_text = f"❌ Ошибка записи: {re.sub('bot[0-9]+:[A-Za-z0-9_-]+', 'bot***', str(e))}"
+                                if status_id:
+                                    tg_call("editMessageText", {"chat_id": chat_id, "message_id": status_id, "text": err_text})
+                                else:
+                                    tg_call("sendMessage", {"chat_id": chat_id, "text": err_text})
+                            continue
+
                         user_text = "Да" if data_val == "confirm_yes" else "Отмена"
                         
                         # Process as user message
@@ -392,6 +442,10 @@ def main():
                     status_id = status_msg.get("result", {}).get("message_id")
 
                     history = histories.setdefault(chat_id, [])
+                    if chat_id in pending_writes:
+                        pending_writes.pop(chat_id, None)
+                        if history and history[-1].get("role") == "model" and any("functionCall" in p for p in history[-1].get("parts", [])):
+                            history.pop()
                     user_parts = []
                     if photo:
                         try:
@@ -433,6 +487,29 @@ def main():
                                         ]]
                                     }
                                 send_long(chat_id, reply, reply_markup=reply_markup)
+                                break
+
+                            if any(fc["name"] in WRITE_TOOLS for fc in fn_calls):
+                                pending_writes[chat_id] = fn_calls
+                                if status_id:
+                                    try:
+                                        tg_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+                                    except Exception:
+                                        pass
+                                preview = []
+                                for fc in fn_calls:
+                                    preview.append(f"• `{fc['name']}`: `{json.dumps(fc.get('args', {}), ensure_ascii=False)}`")
+                                confirm_markup = {
+                                    "inline_keyboard": [[
+                                        {"text": "✅ Подтвердить запись", "callback_data": "write_confirm"},
+                                        {"text": "❌ Отмена", "callback_data": "write_cancel"}
+                                    ]]
+                                }
+                                send_long(
+                                    chat_id,
+                                    "⚠️ **Требуется подтверждение записи в таблицу:**\n" + "\n".join(preview),
+                                    reply_markup=confirm_markup
+                                )
                                 break
 
                             fn_responses = []

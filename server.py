@@ -6,6 +6,7 @@ import glob
 import subprocess
 from datetime import datetime
 
+import services
 from db import (
     ACTIVE_STATUSES,
     ALL_STATUSES,
@@ -321,123 +322,37 @@ def tool_read_chat_dump(args):
 # --- Инструменты на запись (с авто-логированием) ---
 
 def tool_add_player(args):
-    pid = str(args.get("player_id", "")).strip()
-    sq_num = args.get("squad_num")
-    nick = str(args.get("nick", "")).strip()
-    contact = str(args.get("contact", "—")).strip() or "—"
-    name = str(args.get("name", "[УТОЧНИТЬ]")).strip() or "[УТОЧНИТЬ]"
-    city = str(args.get("city", "[УТОЧНИТЬ]")).strip() or "[УТОЧНИТЬ]"
-    role = str(args.get("role", "Боец")).strip() or "Боец"
-    note = str(args.get("note", "")).strip()
-
-    if not pid or not sq_num or not nick:
-        return "Ошибка: обязательны player_id, squad_num (1..5) и nick."
-
-    ws = get_players_ws()
-    all_rows = ws.get_all_values()[1:]
-    for r in all_rows:
-        r_id = safe_get(r, COL_ID)
-        r_st = safe_get(r, COL_STATUS)
-        r_nick = safe_get(r, COL_NICK)
-        if r_id == pid:
-            if r_st == "Кик / ЧС":
-                return f"СТОП! Игрок ID {pid} ({r_nick}) находится в ЧЁРНОМ СПИСКЕ! Причина: {safe_get(r, COL_NOTE)}"
-            if r_st in ACTIVE_STATUSES:
-                return f"Дубликат! Игрок ID {pid} ({r_nick}) уже числится в '{safe_get(r, COL_SQUAD)}' со статусом '{r_st}'."
-
-    sq = f"{sq_num} состав"
-    new_row = [
-        pid, sq, "Основа", "", nick, role, "Актив",
-        "Telegram", contact, "", name, city, "", today_str(), note, "ИИ-Агент"
-    ]
-    ws.append_row(new_row)
-
-    log_ws = get_worksheet(SHEET_MOVEMENTS)
-    log_ws.append_row([today_str(), pid, nick, contact, "Вступление", "-", sq, note or "Добавлен через ИИ-Агента"])
-    return f"Боец {nick} (ID: {pid}) добавлен в {sq}. Записано в Лог_движений."
+    _, msg = services.add_player(
+        player_id=args.get("player_id"),
+        squad_raw=args.get("squad_num"),
+        nick=args.get("nick"),
+        contact=args.get("contact", "—"),
+        name=args.get("name", "[УТОЧНИТЬ]"),
+        city=args.get("city", "[УТОЧНИТЬ]"),
+        role=args.get("role", "Боец"),
+        note=args.get("note", ""),
+        updated_by="ИИ-Агент",
+    )
+    return msg
 
 def tool_update_player_status(args):
-    pid = str(args.get("player_id", "")).strip()
-    new_status = str(args.get("new_status", "")).strip()
-    new_squad_num = args.get("new_squad_num")
-    reason = str(args.get("reason", "")).strip()
-
-    if not pid:
-        return "Ошибка: не указан player_id."
-    if new_status and new_status not in ALL_STATUSES:
-        return f"Ошибка: недопустимый статус '{new_status}'. Разрешены: {', '.join(ALL_STATUSES)}"
-
-    ws = get_players_ws()
-    all_rows = ws.get_all_values()
-    row_idx = None
-    target_row = None
-    for i, r in enumerate(all_rows[1:], start=2):
-        if safe_get(r, COL_ID) == pid:
-            row_idx = i
-            target_row = r
-            break
-
-    if row_idx is None:
-        return f"Игрок с ID '{pid}' не найден в База_игроков."
-
-    old_sq = safe_get(target_row, COL_SQUAD)
-    nick = safe_get(target_row, COL_NICK)
-    old_st = safe_get(target_row, COL_STATUS)
-
-    changes = []
-    if new_squad_num:
-        new_sq = f"{new_squad_num} состав"
-        ws.update_cell(row_idx, COL_SQUAD + 1, new_sq)
-        changes.append(f"состав: {old_sq} -> {new_sq}")
-    if new_status:
-        ws.update_cell(row_idx, COL_STATUS + 1, new_status)
-        changes.append(f"статус: {old_st} -> {new_status}")
-    if reason:
-        ws.update_cell(row_idx, COL_NOTE + 1, reason)
-    ws.update_cell(row_idx, COL_UPDATED_BY + 1, "ИИ-Агент")
-
-    if not changes:
-        return "Не указаны ни new_status, ни new_squad_num — менять нечего."
-
-    log_ws = get_worksheet(SHEET_MOVEMENTS)
-    event = new_status if new_status else "Перевод"
-    contact = ws.cell(row_idx, COL_CONTACT + 1).value or ""
-    log_ws.append_row([
-        today_str(), pid, nick, contact, event, f"{old_sq} / {old_st}", "; ".join(changes), reason or "ИИ-Агент"
-    ])
-    return f"Обновлено для {nick} (ID: {pid}): {', '.join(changes)}. Записано в Лог_движений."
+    _, msg = services.update_player_status(
+        player_id=args.get("player_id"),
+        new_status=args.get("new_status", ""),
+        new_squad_raw=args.get("new_squad_num"),
+        reason=args.get("reason", ""),
+        updated_by="ИИ-Агент",
+    )
+    return msg
 
 def tool_change_player_nick(args):
-    pid = str(args.get("player_id", "")).strip()
-    new_nick = str(args.get("new_nick", "")).strip()
-    payment = str(args.get("payment", "Не указано")).strip()
-
-    if not pid or not new_nick:
-        return "Ошибка: нужны player_id и new_nick."
-
-    ws = get_players_ws()
-    all_rows = ws.get_all_values()
-    row_idx = None
-    target_row = None
-    for i, r in enumerate(all_rows[1:], start=2):
-        if safe_get(r, COL_ID) == pid:
-            row_idx = i
-            target_row = r
-            break
-
-    if row_idx is None:
-        return f"Игрок с ID '{pid}' не найден."
-
-    old_nick = safe_get(target_row, COL_NICK)
-    contact = safe_get(target_row, COL_CONTACT)
-    ws.update_cell(row_idx, COL_NICK + 1, new_nick)
-    ws.update_cell(row_idx, COL_UPDATED_BY + 1, "ИИ-Агент")
-
-    hist_ws = get_worksheet(SHEET_NICKS)
-    hist_ws.append_row([
-        today_str(), pid, contact, old_nick, new_nick, payment, "", "ИИ-Агент"
-    ])
-    return f"Ник игрока ID {pid} изменён: {old_nick} -> {new_nick}. Записано в История_ников."
+    _, msg = services.change_player_nick(
+        player_id=args.get("player_id"),
+        new_nick=args.get("new_nick"),
+        payment=args.get("payment", "Не указано"),
+        updated_by="ИИ-Агент",
+    )
+    return msg
 
 def tool_generate_roster_images(args):
     sq_num = args.get("squad_num")

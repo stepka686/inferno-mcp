@@ -13,6 +13,7 @@ ACTIVE_STATUSES = {"Актив", "Отпуск", "Неактив >7д"}
 ARCHIVE_STATUSES = {"Вышел", "Кик / ЧС"}
 ALL_STATUSES = ACTIVE_STATUSES | ARCHIVE_STATUSES
 ROLES = {"Боец", "Офицер", "Капитан", "Лидер"}
+VALID_SQUADS = {f"{i} состав" for i in range(1, 6)}
 
 COL_ID = 0
 COL_SQUAD = 1
@@ -23,6 +24,7 @@ COL_ROLE = 5
 COL_STATUS = 6
 COL_PLATFORM = 7
 COL_CONTACT = 8
+COL_TG_ID = 9
 COL_NAME = 10
 COL_CITY = 11
 COL_DATE = 13
