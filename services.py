@@ -12,6 +12,7 @@ from db import (
     COL_STATUS,
     COL_CONTACT,
     COL_TG_ID,
+    COL_NAME,
     COL_NOTE,
     COL_UPDATED_BY,
     get_players_ws,
@@ -169,6 +170,12 @@ def update_player_status(player_id, new_status="", new_squad_raw=None, reason=""
     old_st = safe_get(row, COL_STATUS) or "—"
     contact = safe_get(row, COL_CONTACT) or "—"
 
+    if _is_blacklisted(row) and (new_squad or (new_status and new_status != "Кик / ЧС")):
+        return False, (
+            f"⛔️ Игрок {nick} (ID: {pid}) находится в ЧЁРНОМ СПИСКЕ! "
+            f"Причина: {safe_get(row, COL_NOTE) or 'не указана'}. Вывод из ЧС только вручную в таблице."
+        )
+
     # Проверка лимита 30 при переводе или возврате в актив
     target_sq = new_squad or old_sq
     target_st = new_status or old_st
@@ -238,3 +245,64 @@ def change_player_nick(player_id, new_nick, payment="Не оплачено", upd
         value_input_option="RAW"
     )
     return True, f"✅ Ник игрока ID {pid} изменён: {old_nick} → {new_nick} ({payment}). Записано в {SHEET_NICKS}."
+
+def check_blacklist(query):
+    q = str(query or "").strip()
+    if not q:
+        return False, "Укажи ID или контакт для проверки."
+    ws = get_players_ws()
+    all_rows = ws.get_all_values()
+    idx, row = _find_by_gid(all_rows, q)
+    if not idx:
+        idx, row = _find_by_contact_or_tg(all_rows, q)
+    if not idx:
+        return True, f"✅ {q} в ЧС не числится (в базе его нет)."
+    if _is_blacklisted(row):
+        return True, (
+            f"⛔️ В ЧЁРНОМ СПИСКЕ!\n"
+            f"ID: {safe_get(row, COL_ID)} | Ник: {safe_get(row, COL_NICK)}\n"
+            f"Контакт: {safe_get(row, COL_CONTACT)} | Имя: {safe_get(row, COL_NAME)}\n"
+            f"Причина: {safe_get(row, COL_NOTE) or 'не указана'}"
+        )
+    return True, (
+        f"✅ В ЧС не числится, но есть в базе (строка {idx}):\n"
+        f"Ник: {safe_get(row, COL_NICK)} | {safe_get(row, COL_SQUAD)} | Статус: {safe_get(row, COL_STATUS)}\n"
+        f"Примечание: {safe_get(row, COL_NOTE) or '—'}"
+    )
+
+
+def add_to_blacklist(player_id, reason, updated_by="Бот"):
+    pid = str(player_id or "").strip()
+    reason = str(reason or "").strip()
+    if not pid or not reason:
+        return False, "Ошибка: нужны ID и причина внесения в ЧС."
+
+    ws = get_players_ws()
+    all_rows = ws.get_all_values()
+    idx, row = _find_by_gid(all_rows, pid)
+    dt = today_str()
+    log_ws = get_worksheet(SHEET_MOVEMENTS)
+
+    if idx:
+        old_sq = safe_get(row, COL_SQUAD) or "—"
+        nick = safe_get(row, COL_NICK) or "[УТОЧНИТЬ]"
+        contact = safe_get(row, COL_CONTACT) or "—"
+        old_note = safe_get(row, COL_NOTE)
+        note = f"ЧС ({dt}): {reason}" + (f" | Было: {old_note}" if old_note else "")
+        ws.batch_update([
+            {"range": f"{_col_letter(COL_SQUAD)}{idx}", "values": [["Чёрный список"]]},
+            {"range": f"{_col_letter(COL_STATUS)}{idx}", "values": [["Кик / ЧС"]]},
+            {"range": f"{_col_letter(COL_NOTE)}{idx}", "values": [[note]]},
+            {"range": f"{_col_letter(COL_UPDATED_BY)}{idx}", "values": [[updated_by]]},
+        ], value_input_option="RAW")
+        log_ws.append_row([dt, pid, nick, contact, "ЧС", old_sq, "Чёрный список", reason], value_input_option="RAW")
+        return True, f"⛔️ {nick} (ID: {pid}) убран из {old_sq} и внесён в Чёрный список.\nПричина: {reason}"
+
+    new_row = [
+        pid, "Чёрный список", "Основа", "", "[УТОЧНИТЬ]", "Боец", "Кик / ЧС",
+        "Нет", "—", "—", "[УТОЧНИТЬ]", "[УТОЧНИТЬ]", "", dt, f"ЧС ({dt}): {reason}", updated_by
+    ]
+    ws.append_row(new_row, value_input_option="RAW")
+    log_ws.append_row([dt, pid, "[УТОЧНИТЬ]", "—", "ЧС", "—", "Чёрный список", reason], value_input_option="RAW")
+    return True, f"⛔️ Новый ID {pid} внесён в Чёрный список.\nПричина: {reason}"
+
