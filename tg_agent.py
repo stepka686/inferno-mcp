@@ -189,15 +189,15 @@ def main():
                     send_long(cid, "✅ Просроченных отпусков нет")
             return
 
-        lines = ["🏖 <b>Обнаружены просроченные отпуска:</b>\n"]
+        lines = ["🏖 *Обнаружены просроченные отпуска:*\n"]
         for p in overdue:
             nick = p.get("nick") or "Без ника"
             pid = p.get("player_id") or ""
             note = p.get("note") or "нет примечания"
             rdate = p.get("return_date")
-            lines.append(f"• <b>{nick}</b> (ID: <code>{pid}</code>)\n  Дата возврата: {rdate}\n  Примечание: {note}")
+            lines.append(f"• *{nick}* (ID: `{pid}`)\n  Дата возврата: {rdate}\n  Примечание: {note}")
         
-        lines.append("\n💡 <i>Предложение:</i> переведите этих игроков в статус «Актив» (можно отправить задачу боту, например: <i>«Переведи игрока [ник] в Актив»</i>).")
+        lines.append("\n💡 _Предложение:_ переведите этих игроков в статус «Актив» (можно отправить задачу боту, например: _«Переведи игрока [ник] в Актив»_).")
         text_msg = "\n".join(lines)
         
         for cid in target_chats:
