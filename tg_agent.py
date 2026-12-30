@@ -287,6 +287,10 @@ def main():
                                     args = fc.get("args", {})
                                     with mcp_lock:
                                         result = mcp.call_tool(name, args)
+                                    if name == "generate_roster_images":
+                                        _paths = [l.strip() for l in str(result).splitlines() if l.strip().endswith(".png")]
+                                        if _paths:
+                                            send_photos(chat_id, _paths)
                                     fn_responses.append({
                                         "functionResponse": {
                                             "name": name,
@@ -335,6 +339,10 @@ def main():
                                         args = fc.get("args", {})
                                         with mcp_lock:
                                             result = mcp.call_tool(name, args)
+                                        if name == "generate_roster_images":
+                                            _paths = [l.strip() for l in str(result).splitlines() if l.strip().endswith(".png")]
+                                            if _paths:
+                                                send_photos(chat_id, _paths)
                                         fn_responses.append({
                                             "functionResponse": {
                                                 "name": name,
@@ -493,6 +501,10 @@ def main():
                                     })
                                 with mcp_lock:
                                     result = mcp.call_tool(name, args)
+                                if name == "generate_roster_images":
+                                    _paths = [l.strip() for l in str(result).splitlines() if l.strip().endswith(".png")]
+                                    if _paths:
+                                        send_photos(chat_id, _paths)
                                 fn_responses.append({
                                     "functionResponse": {
                                         "name": name,

@@ -156,6 +156,8 @@ def update_player_status(player_id, new_status="", new_squad_raw=None, reason=""
         return False, f"Ошибка: некорректный состав '{new_squad_raw}'. Допустимы 1..5."
     if new_status and new_status not in ALL_STATUSES:
         return False, f"Ошибка: недопустимый статус '{new_status}'. Разрешены: {', '.join(sorted(ALL_STATUSES))}"
+    if new_status == "Отпуск" and not reason:
+        return False, "Ошибка: для статуса 'Отпуск' обязательно укажи причину с датой возврата (например: до 15.01)."
     if not new_status and not new_squad:
         return False, "Ошибка: не указаны ни статус, ни новый состав."
 
