@@ -56,6 +56,14 @@ def send_photos(chat_id, paths, caption=None):
                 fh.close()
     return True
 
+def trim_history(h, limit=30):
+    if len(h) <= limit:
+        return h
+    h = h[-limit:]
+    while h and (h[0].get("role") != "user" or any("functionResponse" in p for p in h[0].get("parts", []))):
+        h.pop(0)
+    return h
+
 def send_long(chat_id, text, reply_markup=None):
     for i in range(0, len(text), 4000):
         chunk = text[i:i+4000]
@@ -95,38 +103,36 @@ def main():
             return None
         today = datetime.date.today()
         current_year = today.year
-        
-        m = re.search(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', note_text)
-        if m:
-            day = int(m.group(1))
-            month = int(m.group(2))
-            year_str = m.group(3)
-            if year_str:
-                year = int(year_str)
-                if year < 100:
-                    year += 2000
-            else:
-                year = current_year
+
+        def _adjust_year(m, y_str):
+            if y_str:
+                y = int(y_str)
+                return y + 2000 if y < 100 else y
+            if m < today.month - 6:
+                return current_year + 1
+            if m > today.month + 6:
+                return current_year - 1
+            return current_year
+
+        matches = list(re.finditer(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', note_text))
+        if matches:
+            m = matches[-1]
+            day, month, year_str = int(m.group(1)), int(m.group(2)), m.group(3)
             try:
-                return datetime.date(year, month, day)
+                return datetime.date(_adjust_year(month, year_str), month, day)
             except ValueError:
                 pass
 
-        m2 = re.search(r'до\s+(\d{1,2})\s+([а-яА-ЯёЁ]+)', note_text.lower())
-        if m2:
-            day = int(m2.group(1))
-            month_word = m2.group(2)
-            month = None
-            for k, v in MONTHS.items():
-                if month_word.startswith(k):
-                    month = v
-                    break
+        matches2 = list(re.finditer(r'(?:до|по)\s+(\d{1,2})\s+([а-яА-ЯёЁ]+)', note_text.lower()))
+        if matches2:
+            m2 = matches2[-1]
+            day, month_word = int(m2.group(1)), m2.group(2)
+            month = next((v for k, v in MONTHS.items() if month_word.startswith(k)), None)
             if month:
                 try:
-                    return datetime.date(current_year, month, day)
+                    return datetime.date(_adjust_year(month, None), month, day)
                 except ValueError:
                     pass
-                    
         return None
 
     def get_inactive_players_list():
@@ -137,31 +143,21 @@ def main():
             print(f"Error calling get_inactive_players: {e}")
             return []
 
-        data = res
-        if isinstance(res, str):
-            try:
-                data = json.loads(res)
-            except Exception:
-                data = []
-
-        players = []
-        if isinstance(data, list):
-            players = data
-        elif isinstance(data, dict):
-            players = data.get("players", data.get("inactive", data.get("result", [])))
-            if not isinstance(players, list):
-                players = list(data.values())
+        if not isinstance(res, str):
+            return []
 
         normalized = []
-        for p in players:
-            if isinstance(p, dict):
-                status = str(p.get("status", p.get("статус", ""))).strip()
-                note = str(p.get("note", p.get("примечание", ""))).strip()
-                nick = str(p.get("nick", p.get("ник", p.get("name", "")))).strip()
-                player_id = str(p.get("player_id", p.get("id", ""))).strip()
-                normalized.append({"status": status, "note": note, "nick": nick, "player_id": player_id})
-            elif isinstance(p, str):
-                normalized.append({"status": "Отпуск" if "отпуск" in p.lower() else "", "note": p, "nick": p, "player_id": ""})
+        pattern = re.compile(r'^-\s*\[(.*?)\]\s*(.*?)\s*\(ID:\s*(.*?)\)\s*\|\s*(.*?)\s*\|\s*Прим:\s*(.*)$')
+        for line in res.splitlines():
+            m = pattern.match(line.strip())
+            if m:
+                normalized.append({
+                    "squad": m.group(1).strip(),
+                    "nick": m.group(2).strip(),
+                    "player_id": m.group(3).strip(),
+                    "status": m.group(4).strip(),
+                    "note": m.group(5).strip(),
+                })
         return normalized
 
     def check_vacations(chat_id=None):
@@ -265,9 +261,8 @@ def main():
 
                         history = histories.setdefault(chat_id, [])
                         history.append({"role": "user", "parts": [{"text": user_text}]})
-                        if len(history) > 30:
-                            histories[chat_id] = history[-30:]
-                            history = histories[chat_id]
+                        histories[chat_id] = trim_history(history, 30)
+                        history = histories[chat_id]
 
                         try:
                             while True:
@@ -409,9 +404,8 @@ def main():
                             print(f"Ошибка загрузки фото: {_e}", flush=True)
                     user_parts.append({"text": text or "Посмотри на это изображение и разбери, что на нём."})
                     history.append({"role": "user", "parts": user_parts})
-                    if len(history) > 30:
-                        histories[chat_id] = history[-30:]
-                        history = histories[chat_id]
+                    histories[chat_id] = trim_history(history, 30)
+                    history = histories[chat_id]
 
                     try:
                         while True:
