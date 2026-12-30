@@ -439,6 +439,36 @@ def tool_change_player_nick(args):
     ])
     return f"Ник игрока ID {pid} изменён: {old_nick} -> {new_nick}. Записано в История_ников."
 
+def tool_generate_roster_images(args):
+    sq_num = args.get("squad_num")
+    targets = [str(sq_num)] if str(sq_num) in {"1", "2", "3", "4", "5"} else ["1", "2", "3", "4", "5"]
+    script_path = os.path.expanduser("~/make_roster_img.py")
+    try:
+        res = subprocess.run(
+            [sys.executable, script_path],
+            cwd=os.path.expanduser("~"),
+            capture_output=True,
+            text=True,
+            timeout=60
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "Неизвестная ошибка")[-400:]
+            return f"Ошибка make_roster_img.py: {err}"
+    except subprocess.TimeoutExpired:
+        return "Таймаут: генерация карточек шла дольше 60 секунд."
+
+    base_dir = os.path.expanduser("~/storage/pictures/INFERNO")
+    if not os.path.isdir(base_dir):
+        base_dir = os.path.expanduser("~/storage/downloads")
+    if not os.path.isdir(base_dir):
+        base_dir = os.path.expanduser("~")
+
+    paths = [os.path.join(base_dir, f"INFERNO_{n}.png") for n in targets]
+    existing = [p for p in paths if os.path.isfile(p)]
+    if not existing:
+        return "Скрипт отработал, но PNG-файлы не найдены."
+    return "Карточки готовы:\n" + "\n".join(existing)
+
 TOOLS = [
     {
         "name": "get_squad_stats",
@@ -568,6 +598,17 @@ TOOLS = [
         "name": "audit_data_quality",
         "description": "Проверка качества данных в База_игроков: дубли ID, перелимит в составах (>30), незаполненные '[УТОЧНИТЬ]' у активных игроков, висящие твинки.",
         "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+        "name": "generate_roster_images",
+        "description": "Генерирует свежие PNG-карточки составов INFERNO (один конкретный 1..5 или все 5 сразу) и возвращает пути к файлам.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "squad_num": {"type": "integer", "description": "Опционально: номер состава 1..5. Если не указан — все 5."}
+            },
+            "required": []
+        }
     }
 ]
 
@@ -585,6 +626,7 @@ HANDLERS = {
     "update_player_status": tool_update_player_status,
     "change_player_nick": tool_change_player_nick,
     "audit_data_quality": tool_audit_data_quality,
+    "generate_roster_images": tool_generate_roster_images,
 }
 
 # --- MCP JSON-RPC 2.0 цикл ---

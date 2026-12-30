@@ -25,6 +25,37 @@ def md_to_tg_html(text):
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
     return t
 
+def send_photos(chat_id, paths, caption=None):
+    import json as _j
+    valid = [p for p in paths if os.path.isfile(p)]
+    if not valid:
+        return False
+    if len(valid) == 1:
+        with open(valid[0], "rb") as f:
+            data = {"chat_id": chat_id}
+            if caption:
+                data["caption"] = caption
+            requests.post(f"{TG_API}/sendPhoto", data=data, files={"photo": f}, timeout=45)
+    else:
+        files = {}
+        media = []
+        opened = []
+        try:
+            for i, p in enumerate(valid):
+                fh = open(p, "rb")
+                opened.append(fh)
+                key = f"file{i}"
+                files[key] = fh
+                item = {"type": "photo", "media": f"attach://{key}"}
+                if i == 0 and caption:
+                    item["caption"] = caption
+                media.append(item)
+            requests.post(f"{TG_API}/sendMediaGroup", data={"chat_id": chat_id, "media": _j.dumps(media)}, files=files, timeout=60)
+        finally:
+            for fh in opened:
+                fh.close()
+    return True
+
 def send_long(chat_id, text, reply_markup=None):
     for i in range(0, len(text), 4000):
         chunk = text[i:i+4000]
@@ -278,6 +309,10 @@ def main():
                                         })
                                     with mcp_lock:
                                         result = mcp.call_tool(name, args)
+                                    if name == "generate_roster_images":
+                                        _paths = [l.strip() for l in str(result).splitlines() if l.strip().endswith(".png")]
+                                        if _paths:
+                                            send_photos(chat_id, _paths)
                                     fn_responses.append({
                                         "functionResponse": {
                                             "name": name,
@@ -315,6 +350,8 @@ def main():
                                 f"🔥 INFERNO ИИ-Агент на связи!\n"
                                 f"Подключено MCP-инструментов: {len(tools)}\n\n"
                                 f"Пиши любую задачу обычным языком.\n"
+                                f"/pic [1..5] — карточки составов\n"
+                                f"/vacations — проверка отпусков\n"
                                 f"/tools — список инструментов\n"
                                 f"/reset — очистить историю диалога"
                             )
@@ -324,6 +361,27 @@ def main():
                     if text == "/reset":
                         histories.pop(chat_id, None)
                         tg_call("sendMessage", {"chat_id": chat_id, "text": "🧹 История диалога очищена."})
+                        continue
+
+                    if text.startswith("/pic"):
+                        arg = text.replace("/pic", "", 1).strip()
+                        args = {"squad_num": int(arg)} if arg in {"1", "2", "3", "4", "5"} else {}
+                        w = tg_call("sendMessage", {"chat_id": chat_id, "text": "⏳ Генерирую карточки..."})
+                        wid = w.get("result", {}).get("message_id")
+                        with mcp_lock:
+                            res_txt = mcp.call_tool("generate_roster_images", args)
+                        paths = [l.strip() for l in str(res_txt).splitlines() if l.strip().endswith(".png")]
+                        if paths and send_photos(chat_id, paths, caption=f"🔥 INFERNO ({arg + ' состав' if arg else 'все составы'})"):
+                            if wid:
+                                try:
+                                    tg_call("deleteMessage", {"chat_id": chat_id, "message_id": wid})
+                                except Exception:
+                                    pass
+                        else:
+                            if wid:
+                                tg_call("editMessageText", {"chat_id": chat_id, "message_id": wid, "text": f"❌ {res_txt}"})
+                            else:
+                                send_long(chat_id, f"❌ {res_txt}")
                         continue
 
                     if text == "/vacations":
